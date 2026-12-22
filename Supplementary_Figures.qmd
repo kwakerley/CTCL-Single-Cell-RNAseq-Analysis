@@ -1,0 +1,19 @@
+---
+title: "Supplementary Figures"
+author: Kyle Wakerley
+date: "2026-12-14"
+format:
+  pdf:
+    pdf-engine: xelatex
+    mainfont: "Times New Roman"
+editor: visual
+tbl-cap-location: bottom
+---
+
+![](skree_plot_allblood.png) Supplementary Figure 1: Scree plot of blood cells. 10 PCs was chosen as the "elbow"
+
+![](scree_tcells.png) Supplementary Figure 2: Scree plot of T-cell subset. 15 PCs was chosen as the "elbow"
+
+![](PCA_tcells.png) Supplementary Figure 3: PCA plot of T-cell subset. Malignant cells are in blue.
+
+![](UMAP_sample_tcells.png) Supplementary Figure 4: UMAP plot of T-cell subset.

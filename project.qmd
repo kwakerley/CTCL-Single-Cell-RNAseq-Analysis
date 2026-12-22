@@ -1,0 +1,1644 @@
+---
+title: "690_Project"
+format: html
+editor: visual
+---
+
+```{r warning=FALSE, message=FALSE}
+#BiocManager::install("anndataR")
+#install.packages('Seurat')
+#BiocManager::install("rhdf5")
+library(anndataR)
+library(Seurat)
+library("rhdf5")
+library(dplyr)
+library(ggplot2)
+library(tidyr)
+library(tidyverse)
+library(knitr)
+library(patchwork)
+library(tidytext)
+library(forcats)
+library(Matrix)
+library(pheatmap)
+library(pls)
+library(gt)
+library(tibble)
+# install.packages("rsample")
+# install.packages("irlba")
+library(rsample)
+library(irlba)
+library(nnet)
+
+# Read directly into a Seurat object
+
+# skin_data = read_h5ad("[YOUR PATH]Downloads/5bd6f625-142d-4367-aabc-e60dfbd37686.h5ad", as = "Seurat")
+# 
+# blood_data =  read_h5ad("[YOUR PATH]Downloads/ca954737-f273-4144-b29d-1dccdbd22e4c.h5ad", as = "Seurat")
+
+# # blood_data = subset(
+#   blood_data,
+#   subset = tissue == "blood")
+```
+
+```{r}
+# sample_by_subject = function(seurat_obj, sample_col = "sample_id", prop = 0.10,
+#                              floor_n = 100) {
+# 
+#   meta = seurat_obj[[]]
+# 
+#   if (!sample_col %in% colnames(meta)) {
+#     stop(paste0("'", sample_col, "' is not a metadata column."))
+#   }
+# 
+#   valid = !is.na(meta[[sample_col]])
+# 
+#   cells_by_sample = split(
+#     rownames(meta)[valid],
+#     as.character(meta[[sample_col]][valid])
+#   )
+# 
+#   cells_keep = unlist(
+#     lapply(cells_by_sample, function(cells) {
+# 
+#       n_keep = min(
+#         length(cells),                    # cannot keep more than exist
+#         max(floor_n, floor(length(cells) * prop))
+#       )
+# 
+#       sample(cells, size = n_keep)
+#     }),
+#     use.names = FALSE
+#   )
+# 
+#   subset(seurat_obj, cells = cells_keep)
+# }
+
+# blood_subset = sample_by_subject(blood_data, sample_col = "sample_id", prop = 0.2, floor_n = 100) Also trying with 30, and 40%
+```
+
+### Working with subset (For now)
+
+Because the data is quite large, I'll work on a subset first, and then go larger later
+
+```{r}
+# saveRDS(blood_subset, file = "blood_subset.rds")
+# saveRDS(skin_subset, file = "skin_subset.rds")
+```
+
+```{r read in subset}
+blood_subset = readRDS("[YOUR PATH]Downloads/blood_subset_bysample_30.rds")
+
+# Loading in new subset, which does not include lymph node cells
+```
+
+```{r}
+dim(blood_subset)                 # cells × genes
+Assays(blood_subset)
+
+# Available expression layers, e.g. counts, data
+assay_name = DefaultAssay(blood_subset)
+Layers(blood_subset[[assay_name]])
+
+# Gene names
+head(rownames(blood_subset))
+
+# Cell-level metadata
+cell_meta_blood = blood_subset[[]]
+dim(cell_meta_blood)
+names(cell_meta_blood)
+head(cell_meta_blood)
+str(cell_meta_blood)
+```
+
+### EDA of Metadata
+
+```{r histograms of count data}
+features = c("n_genes", "percent_mito", "n_counts")
+plot = list()
+
+for (feature in features) {
+      plot[[feature]] = cell_meta_blood %>%
+  ggplot(aes(x = .data[[feature]])) + geom_histogram(bins = 25) + labs(y = "Count") + theme_bw()
+}
+
+plot_1 = plot[[1]] + labs(x = "Number of Genes") + geom_histogram(fill = "darkorange", bins = 25)
+
+plot_2 = plot[[2]] + labs(x = "Mitochondrial Percentage") + geom_histogram(fill = "darkblue", bins = 25)
+
+plot_3 = plot[[3]] + labs(x = "RNA Expression Counts") + geom_histogram(fill = "maroon", bins = 25) + theme(axis.text = element_text(size = 7))
+    
+eda_plot = (plot_1 +  plot_2 + plot_3) + plot_annotation(
+    caption = "Figure 1: EDA plots of numerical metadata variables",
+    theme = theme(plot.caption = element_text(hjust = 0.1)))
+
+ggsave(filename = "eda_numerical_plots.png", plot = eda_plot,
+  width = 9,
+  height = 3.5,
+  units = "in")
+```
+
+```{r}
+# Explore outliers in ncounts
+
+summary(cell_meta_blood$n_counts) %>% 
+  enframe() %>%
+  pivot_wider(names_from = "name",
+              values_from = "value") %>%
+  gt() %>%
+  fmt_number(
+    columns = Mean,
+    decimals = 1,
+    use_seps = F)
+
+cell_meta_blood %>% filter(n_counts > 30000) # 5 Cells with > 30000 n_counts, explore if n_genes and n_counts are related
+
+cell_meta_blood %>% filter(n_counts < 500 & n_genes < 300)
+
+low_qual_table = cell_meta_blood %>%
+  mutate(low_qc = n_counts < 500 & n_genes < 300) %>%
+  group_by(author_cell_type) %>%
+  summarize(
+    total_cells = n(),
+    low_qc_cells = sum(low_qc),
+    proportion_low_qc = mean(low_qc)) %>%
+  arrange(desc(proportion_low_qc)) %>% rename(
+    "Cell Type" = "author_cell_type",
+    "Total Cells" = "total_cells",
+    "Low Quality Cells" = "low_qc_cells",
+    "Proportion Low Quality" = "proportion_low_qc"
+  ) %>% gt() %>%
+  tab_style(
+    style = cell_text(weight = "bold"),
+    locations = cells_body(
+      columns = `Proportion Low Quality`,
+      rows = `Proportion Low Quality` > 0.02
+      )) %>%
+  tab_options(
+    column_labels.font.size = px(16)
+  ) %>% tab_source_note(
+    source_note = md("**Table 1:** Low Quality Cells Exploration"))
+
+gtsave(low_qual_table, "low_qual_table.png")
+```
+
+Excluding cells based solely on low counts would disproportionately affect Platelets and Plasma, so probably best to not do this.
+
+```{r}
+features = c("tissue1", "tissue2", "site", "group", "subtype", "LCT", "stage1", "stage2", "platform", "disease", "self_reported_ethnicity_ontology_term_id", "suspension_type", "sex")
+plot = list()
+
+for (feature in features) {
+      plot[[feature]] = cell_meta_blood %>%
+  ggplot(aes(x = .data[[feature]], fill = .data[[feature]])) + geom_bar() + theme_bw() + theme(axis.text = element_text(size = 7), legend.position = "none")
+}
+
+(plot[[1]] + plot[[2]] + plot[[3]])/(plot[[4]] + plot[[5]] + plot[[6]])
+                                      
+cat_plots = (plot[[7]] + plot[[8]] + plot[[9]])/(plot[[10]] + plot[[11]] + plot[[12]] + plot[[13]])
+
+ggsave(filename = "cat_plots.png",  cat_plots)
+```
+
+Consider removing LN tissues
+
+```{r}
+subject_sample_counts = cell_meta_blood %>%
+  group_by(donor_id) %>%
+  summarize(count_sample = n_distinct(sample_id))
+
+subject_sample_counts %>%
+  ggplot(aes(x = factor(count_sample))) +
+  geom_bar(aes(fill = factor(count_sample)), color = "black") + labs(
+    y = "Count", x = "Number of Samples"
+  ) + theme_bw() + theme(legend.position = "none")
+
+cell_meta_blood %>%
+  group_by(sex) %>%
+  summarize(sex_count = n_distinct(donor_id)) %>%
+  ggplot(aes(x = sex, y = sex_count)) + geom_col(fill = c("pink", "blue"), color = "black", linewidth = 0.4) + theme_bw()
+```
+
+```{r}
+table(cell_meta_blood$author_cell_type)
+table(cell_meta_blood$author_sub_cell_type)
+table(cell_meta_blood$cell_type)
+```
+
+```{r}
+cell_meta_blood %>%
+  ggplot(aes(x = fct_infreq(author_cell_type), fill = author_cell_type)) +
+  geom_bar(color = "black", linewidth = 0.2) +
+  labs(x = "Cell Type", y = "Count", fill = "Cell Type") +
+  theme_bw() + 
+  theme(legend.position = "none")
+```
+
+```{r}
+cell_types_plot = cell_meta_blood %>%
+  count(author_cell_type, author_sub_cell_type) %>%
+  ggplot(aes(x = n,
+    y = reorder_within(author_sub_cell_type, n, author_cell_type),
+    fill = author_cell_type)) +
+  geom_col() +
+  facet_grid(rows = vars(author_cell_type),
+    scales = "free_y",
+    space = "free_y") +
+  scale_y_reordered() +
+  labs(x = "Number of Cells",
+    y = "Cell Subtype",
+    title = "Distribution of Blood Cell Types and Subtypes") +
+  theme_bw() +
+  theme(legend.position = "none",
+    strip.text.y = element_text(angle = 0),
+    panel.spacing.y = unit(0.4, "lines")) + plot_annotation(
+    caption = "Figure 2: Distribution of Cell Types and Sub Types in Blood Cell Subset",
+    theme = theme(plot.caption = element_text(hjust = 0.1)))
+
+ggsave(filename = "cell_types_plot.png",
+       cell_types_plot,
+       width = 7,
+       height = 5,
+       units = "in")
+```
+
+```{r}
+# Create nice looking summary table of all relevant variables. 
+
+data_for_table = cell_meta_blood
+
+variable_labels = c(
+  tissue = "Tissue source",
+  sex = "Sex",
+  disease = "Disease Status",
+  cell_type = "Cell type",
+  author_sub_cell_type = "Cell subtype",
+  stage2 = "General disease stage",
+  stage1 = "Disease stage")
+
+variables_to_summarize = names(variable_labels)
+
+summary_table = data_for_table %>%
+  
+  # keep only selected variables
+  select(all_of(variables_to_summarize)) %>%
+  
+  # wide to long
+  pivot_longer(
+    cols = everything(),
+    names_to = "variable",
+    values_to = "Level") %>% 
+  
+  mutate(
+    Outcome = variable_labels[variable],
+    Outcome = factor(Outcome, levels = unname(variable_labels)) # so ordering is appropriate in final table
+    ) %>% 
+  
+    count(Outcome, Level, name = "Unweighted n") %>%
+  group_by(Outcome) %>%
+  mutate(
+    Percent = `Unweighted n` / sum(`Unweighted n`),
+    
+    # Formatting
+    Outcome_display = if_else(
+      row_number() == 1,
+      as.character(Outcome),
+      ""
+    )
+  ) %>%
+  ungroup() %>%
+  select(
+    Outcome = Outcome_display,
+    Level,
+    `Unweighted n`,
+    Percent)
+
+summary_table_gt = summary_table %>%
+  gt() %>%
+  cols_label(
+    Outcome = "Variable",
+    Level = "Level",
+    `Unweighted n` = "N",
+    Percent = "%"
+  ) %>%
+  fmt_number(
+    columns = `Unweighted n`,
+    decimals = 0,
+    use_seps = TRUE
+  ) %>%
+  fmt_percent(
+    columns = Percent,
+    decimals = 1
+  ) %>%
+  cols_align(
+    align = "left",
+    columns = c(Outcome, Level)
+  ) %>%
+  cols_align(
+    align = "right",
+    columns = c(`Unweighted n`, Percent)
+  ) %>%
+  tab_options(
+    table.font.names = "Calibri",
+    table.font.size = px(11),
+    column_labels.font.weight = "bold",
+    column_labels.border.bottom.width = px(2),
+    table.border.top.width = px(2),
+    table.border.bottom.width = px(2),
+    data_row.padding = px(4))
+
+summary_table_gt
+
+gtsave(summary_table_gt, filename = "eda_summary_cells.png")
+```
+
+```{r}
+# Looking at gene data
+
+x_preview = as.matrix(
+  LayerData(blood_subset, assay = "originalexp", layer = "data")[1:20, 1:2])
+x_preview
+```
+
+```{r}
+# Look at how SS and MF differ throughout different kinds of cells. Are all malignant cells clasified as SS or MF?
+
+table(cell_meta_blood$disease, cell_meta_blood$author_cell_type)
+table(cell_meta_blood$disease, cell_meta_blood$author_sub_cell_type)
+
+cell_meta_blood %>%
+  filter(author_sub_cell_type == "malignant") %>%
+  group_by(disease) %>% summarize(n = n())
+  
+```
+
+```{r}
+x = LayerData(blood_subset, assay = "originalexp", layer = "data")
+
+# Gene-wise mean across cells
+gene_means = rowMeans(x)
+
+# Gene-wise sample SD across cells, without making the sparse matrix dense
+n_cells = ncol(x)
+gene_sds = sqrt(
+  (rowSums(x^2) - n_cells * gene_means^2) / (n_cells - 1))
+
+gene_means = summary(gene_means) %>% enframe() %>%
+  pivot_wider(names_from = "name",
+              values_from = "value") %>% 
+  gt() %>%
+  fmt_number(
+    columns = everything(),
+    decimals = 4,
+    use_seps = F) %>% tab_source_note(
+    source_note = md("**Table 2:** Gene Mean Summary"))
+
+
+gene_sds = summary(gene_sds) %>% enframe() %>%
+  pivot_wider(names_from = "name",
+              values_from = "value") %>% 
+  gt() %>%
+  fmt_number(
+    columns = everything(),
+    decimals = 4,
+    use_seps = F) %>% tab_source_note(
+    source_note = md("**Table 3:** Gene Standard Deviation Summary"))
+
+gtsave(gene_means, filename = "gene_means.png")
+gtsave(gene_sds, filename = "gene_sds.png")
+
+```
+
+Genes are normalized, but not scaled or centered
+
+### PCA
+
+```{r}
+blood_subset_topn = FindVariableFeatures(blood_subset, assay = "originalexp", layer = "data", nfeatures = 3000)
+
+blood_subset_scaled = ScaleData(blood_subset_topn, assay = "originalexp", layer = "data", features = VariableFeatures(blood_subset_topn))
+```
+
+```{r}
+blood_subset_scaled = RunPCA(blood_subset_scaled, assay = "originalexp", features = VariableFeatures(blood_subset_topn))
+```
+
+```{r}
+#PVE
+PCA_stdev = blood_subset_scaled[["pca"]]@stdev
+PCA_pve = ((PCA_stdev)^2) /sum((PCA_stdev)^2)
+cumulative_pve = cumsum(PCA_pve) %>%
+  as.data.frame() %>%
+  rownames_to_column(var = "PC") %>%
+  rename("Cumulative PVE" = ".") %>%
+  mutate(PC = as.numeric(PC))
+  
+cumulative_skree = cumulative_pve %>%
+  ggplot(aes(x = PC, y = `Cumulative PVE`)) +
+  geom_path() +
+  geom_point(size = 2) +
+  labs() + theme_bw()
+
+normal_skree = PCA_pve %>%
+  as.data.frame() %>%
+  rownames_to_column(var = "PC") %>%
+  rename("PCA PVE" = ".") %>%
+  mutate(PC = as.numeric(PC)) %>% 
+  ggplot(aes(x = PC, y = `PCA PVE`)) +
+  geom_path() +
+  geom_point(size = 2) +
+  labs() + theme_bw()
+
+scree_plot_allblood = (cumulative_skree + normal_skree) + plot_annotation(
+    caption = "Figure 3: Cumulative and Normal Skree Plot of Blood Cell PC Scores",
+    theme = theme(plot.caption = element_text(hjust = 0.1)))
+
+scree_plot_allblood
+
+ggsave(filename = "scree_plot_allblood.png", scree_plot_allblood, width = 10,
+       height = 5,
+       units = "in")
+
+```
+
+```{r}
+PCA_blood_disease = PCAPlot(blood_subset_scaled,
+        reduction = "pca",
+        group.by = "disease",
+        dims = c(1,2)) +
+  labs(title = "First 2 PCs (Colored by Disease Type") + theme(
+    legend.position = c(0.7, 0.04),
+    legend.justification = c(1, 0))
+
+ggsave(filename = "PCA_blood_disease.png", PCA_blood_disease, width = 7,
+       height = 4,
+       units = "in")
+```
+
+```{r}
+#Combined Plots
+
+plot_pca_pairs = function(
+  object, reduction = "pca", group.by = "disease", pcs = 1:3) {
+  
+  pc_combinations = combn(pcs, 2, simplify = FALSE)
+  
+    plots = lapply(pc_combinations, function(pair) {
+    PCAPlot(
+      object,
+      reduction = reduction,
+      group.by = group.by,
+      dims = pair,
+      raster = TRUE) +
+        theme(legend.position = "none",
+              plot.title = element_blank(),
+              
+                             
+                             )})
+    
+    wrap_plots(plots, ncol = 3, nrow = 2) &
+  theme(axis.text = element_text(size = 6),
+        axis.title = element_text(size = 10))
+}
+
+plot_pca_pairs(blood_subset_scaled, reduction = "pca", group.by = "disease", pcs = 1:4)
+
+
+```
+
+```{r}
+# Looking at PCA of cell type
+PCA_blood_cell_type = PCAPlot(blood_subset_scaled,
+        reduction = "pca",
+        group.by = "author_cell_type",
+        dims = c(1,2)) +
+  labs(title = "First 2 PCs (Colored by Cell Type)") + theme(
+    legend.position = c(0.8, 0.04),
+    legend.justification = c(1, 0))
+
+# Looking at PCA of sub cell type
+PCA_blood_cell_sub_type = PCAPlot(blood_subset_scaled,
+        reduction = "pca",
+        group.by = "author_sub_cell_type",
+        dims = c(1,2))  +
+  labs(title = "First 2 PCs (Colored by Sub Type)")
+
+# ggsave(filename = "PCA_blood_cell_type.png", PCA_blood_cell_type, width = 7,
+#        height = 4,
+#        units = "in")
+# 
+# ggsave(filename = "PCA_blood_cell_sub_type.png", PCA_blood_cell_sub_type, width = 7,
+#        height = 4,
+#        units = "in")
+
+PCA_blood_cell_type
+```
+
+```{r}
+# Looking at PCA of Stage
+
+PCA_blood_stage = PCAPlot(blood_subset_scaled,
+        reduction = "pca",
+        group.by = "stage2",
+        dims = c(1,2))  +
+  labs(title = "First 2 PCs (Colored by Stage)") + theme(
+    legend.position = c(0.65, 0.1),
+    legend.justification = c(1, 0))
+
+ggsave(filename = "PCA_blood_stage.png", PCA_blood_stage, width = 7,
+       height = 4,
+       units = "in")
+```
+
+### Sparse PCA
+
+```{r}
+# explore later, may be challenges with suerat object
+```
+
+### Clustering
+
+```{r}
+# FindClusters(
+#   object,
+#   graph.name = NULL,
+#   cluster.name = NULL,
+#   modularity.fxn = 1,
+#   initial.membership = NULL,
+#   node.sizes = NULL,
+#   resolution = 0.8,
+#   method = NULL,
+#   algorithm = 1,
+#   leiden_method = c("leidenbase", "igraph"),
+#   leiden_objective_function = c("modularity", "CPM"),
+#   n.start = 10,
+#   n.iter = 10,
+#   random.seed = 0,
+#   group.singletons = TRUE,
+#   temp.file.location = NULL,
+#   edge.file.name = NULL,
+#   verbose = TRUE,
+#   ...
+# )
+
+# TO DO: use FindClusters() function
+
+blood_subset_scaled = FindNeighbors(object = blood_subset_scaled,
+                                    reduction = "pca",
+                                    dims = 1:10
+                                  )
+```
+
+```{r}
+blood_subset_scaled = FindClusters(object = blood_subset_scaled,
+                                   resolution = 0.05,
+                                   algorithm = 4,
+                                   random.seed = 690
+                                   )
+```
+
+```{r}
+cluster_plot = DimPlot(
+  blood_subset_scaled,
+  reduction = "pca",
+  group.by = "seurat_clusters",
+  label = TRUE) + labs(title = "Seurat Clustering") 
+
+
+pcaplot = PCAPlot(blood_subset_scaled,
+        reduction = "pca",
+        group.by = "author_cell_type",
+        dims = c(1,2)) + labs(title = "First 2 PCs (Colored by Cell Type)")
+
+cluster_plot = cluster_plot + pcaplot
+
+ggsave(filename = "cluster_plot.png", cluster_plot, width = 10,
+       height = 4,
+       units = "in")
+  
+```
+
+```{r}
+# Try Heirarchical 
+```
+
+```{r}
+# See Cluster stability
+```
+
+### T-SNE
+
+```{r}
+blood_subset_scaled = RunTSNE(blood_subset_scaled,
+        reduction = "pca",
+        dims = 1:10,
+        seed.use = 690,
+        tsne.method = "Rtsne",
+        dim.embed = 2)
+```
+
+```{r}
+DimPlot(blood_subset_scaled, group.by = "disease", reduction = "tsne") + labs(title = "TSNE (Colored by Disease)")
+```
+
+```{r}
+DimPlot(blood_subset_scaled, group.by = "sample_id", reduction = "tsne") + NoLegend() + labs(title = "TSNE (Colored by Sample)")
+```
+
+```{r}
+DimPlot(blood_subset_scaled, group.by = "stage2", reduction = "tsne")
+DimPlot(blood_subset_scaled, group.by = "stage1", reduction = "tsne")
+```
+
+```{r}
+DimPlot(blood_subset_scaled, group.by = "author_cell_type", reduction = "tsne")
+DimPlot(blood_subset_scaled, group.by = "author_sub_cell_type", reduction = "tsne")
+```
+
+### UMAP
+
+```{r}
+# RunUMAP(
+#   object,
+#   dims = NULL,
+#   reduction = "pca",
+#   features = NULL,
+#   graph = NULL,
+#   assay = DefaultAssay(object = object),
+#   nn.name = NULL,
+#   slot = "data",
+#   umap.method = "uwot",
+#   reduction.model = NULL,
+#   return.model = FALSE,
+#   n.neighbors = 30L,
+#   n.components = 2L,
+#   metric = "cosine",
+#   n.epochs = NULL,
+#   learning.rate = 1,
+#   min.dist = 0.3,
+#   spread = 1,
+#   set.op.mix.ratio = 1,
+#   local.connectivity = 1L,
+#   repulsion.strength = 1,
+#   negative.sample.rate = 5L,
+#   a = NULL,
+#   b = NULL,
+#   uwot.sgd = FALSE,
+#   uwot.approx_pow = FALSE,
+#   uwot.init = "spectral",
+#   seed.use = 42L,
+#   metric.kwds = NULL,
+#   angular.rp.forest = FALSE,
+#   densmap = FALSE,
+#   dens.lambda = 2,
+#   dens.frac = 0.3,
+#   dens.var.shift = 0.1,
+#   verbose = TRUE,
+#   reduction.name = "umap",
+#   reduction.key = NULL,
+#   ...
+# )
+
+blood_subset_scaled = RunUMAP(object = blood_subset_scaled,
+                              reduction = "pca",
+                              dims = 1:10,
+                              umap.method = "uwot", # try uwot2 and umap-learn
+                              n.neighbors = 25, # try other values
+                              n.components = 2,
+                              min.dist = 0.3, # try other values
+                              seed.use = 690
+                              )
+```
+
+```{r}
+DimPlot(blood_subset_scaled, group.by = "disease", reduction = "umap") + labs(title = "UMAP (Colored by disease)")
+DimPlot(blood_subset_scaled, group.by = "sample_id", reduction = "umap") + NoLegend() + labs(title = "UMAP (Colored by Sample)")
+DimPlot(blood_subset_scaled, group.by = "author_cell_type", reduction = "umap") + labs(title = "UMAP (Colored by Cell Type)")
+DimPlot(blood_subset_scaled, group.by = "author_sub_cell_type", reduction = "umap") + labs(title = "UMAP (Colored by Cell Sub Type)")
+```
+
+```{r}
+# See if UMAP cluserting depends on person/sample
+
+DimPlot(blood_subset_scaled, group.by = "sample_id", reduction = "umap")
+DimPlot(blood_subset_scaled, group.by = "donor_id", reduction = "umap")
+```
+
+```{r}
+blood_subset_scaled = RunUMAP(object = blood_subset_scaled,
+                              reduction = "pca",
+                              dims = 1:20,
+                              umap.method = "uwot2", # try uwot2 and umap-learn
+                              n.neighbors = 40, # try other values
+                              n.components = 2,
+                              seed.use = 690,
+                              min.dist = 0.3, # try other values
+                              reduction.name = "umap_uwot2"
+                              )
+```
+
+```{r}
+DimPlot(blood_subset_scaled, group.by = "disease", reduction = "umap_uwot2")
+DimPlot(blood_subset_scaled, group.by = "stage2", reduction = "umap_uwot2")
+DimPlot(blood_subset_scaled, group.by = "author_cell_type", reduction = "umap_uwot2")
+DimPlot(blood_subset_scaled, group.by = "author_sub_cell_type", reduction = "umap_uwot2")
+```
+
+## Subset by T-Cells
+
+```{r}
+Actual_Tcells = c("Follicular helper T cells", "MAIT cells", "Regulatory T cells", "cytotoxic T cells", "effector T cells", "exhausted T cells", "malignant", "naive T cells", "naive cytotoxic T cells")
+
+blood_subset_tcells = blood_subset %>%
+  subset(subset = author_cell_type == "T-cells" & author_sub_cell_type %in% Actual_Tcells)
+```
+
+```{r}
+# PCA, TSNE, UMAP
+
+blood_subset_tcells_topn = FindVariableFeatures(blood_subset_tcells, assay = "originalexp", layer = "data", nfeatures = 3000)
+
+blood_subset_tcells_scaled = ScaleData(blood_subset_tcells_topn, assay = "originalexp", layer = "data", features = VariableFeatures(blood_subset_tcells_topn))
+```
+
+```{r}
+blood_subset_tcells_scaled = RunPCA(blood_subset_tcells_scaled, assay = "originalexp", features = VariableFeatures(blood_subset_tcells_topn), reduction.name = "PCA_tcells")
+```
+
+```{r}
+PCA_stdev = blood_subset_tcells_scaled[["PCA_tcells"]]@stdev
+PCA_pve = ((PCA_stdev)^2) /sum((PCA_stdev)^2)
+cumulative_pve = cumsum(PCA_pve) %>%
+  as.data.frame() %>%
+  rownames_to_column(var = "PC") %>%
+  rename("Cumulative PVE" = ".") %>%
+  mutate(PC = as.numeric(PC))
+  
+cumulative_skree = cumulative_pve %>%
+  ggplot(aes(x = PC, y = `Cumulative PVE`)) +
+  geom_path() +
+  geom_point(size = 2) +
+  labs() + theme_bw()
+
+normal_skree = PCA_pve %>%
+  as.data.frame() %>%
+  rownames_to_column(var = "PC") %>%
+  rename("PCA PVE" = ".") %>%
+  mutate(PC = as.numeric(PC)) %>% 
+  ggplot(aes(x = PC, y = `PCA PVE`)) +
+  geom_path() +
+  geom_point(size = 2) +
+  labs() + theme_bw()
+
+
+scree_tcells = (cumulative_skree + normal_skree) + plot_annotation(
+    caption = "Figure 4: Cumulative and Normal Skree Plot of T-Cell PC Scores",
+    theme = theme(plot.caption = element_text(hjust = 0.1)))
+
+ggsave(filename = "scree_tcells.png", scree_tcells, width = 10,
+       height = 5,
+       units = "in")
+```
+
+```{r}
+blood_subset_tcells_scaled = RunTSNE(blood_subset_tcells_scaled,
+        reduction = "PCA_tcells",
+        dims = 1:15,
+        seed.use = 690,
+        tsne.method = "Rtsne",
+        dim.embed = 2,
+        reduction.name = "TSNE_tcells"
+        )
+```
+
+```{r}
+blood_subset_tcells_scaled = RunUMAP(object = blood_subset_tcells_scaled,
+                              reduction = "PCA_tcells",
+                              dims = 1:15,
+                              umap.method = "uwot", # try uwot2 and umap-learn
+                              n.neighbors = 25, # try other values
+                              n.components = 2,
+                              min.dist = 0.5, # try other values
+                              seed.use = 690,
+                              reduction.name = "UMAP_tcells"
+                              )
+```
+
+```{r}
+# PCA of T-cells
+PCA_tcells = DimPlot(blood_subset_tcells_scaled, group.by = "author_sub_cell_type", reduction = "PCA_tcells") + labs(title = "PCA (Colored by Cell Sub Type)")
+
+ggsave(filename = "PCA_tcells.png", PCA_tcells)
+```
+
+```{r}
+# TSNE of T-Cells
+DimPlot(blood_subset_tcells_scaled, group.by = "author_sub_cell_type", reduction = "TSNE_tcells") + labs(title = "TSNE (Colored by Cell Sub Type)")
+```
+
+```{r}
+# UMAP of T-cells
+DimPlot(blood_subset_tcells_scaled, group.by = "author_sub_cell_type", reduction = "UMAP_tcells") + labs(title = "UMAP (Colored by Cell Sub Type)")
+
+UMAP_sample_tcells = DimPlot(blood_subset_tcells_scaled, group.by = "sample_id", reduction = "UMAP_tcells") + theme( legend.position = "none") + labs(title = "UMAP (Colored by Sample ID)")
+
+ggsave(filename = "UMAP_sample_tcells.png", UMAP_sample_tcells)
+```
+
+```{r}
+# Comparison of different UMAP coefficients 
+
+run_umap_grid = function(
+  object,
+  reduction = "PCA_tcells",
+  dims = 1:15,
+  neighbors = c(5, 15),
+  min_dists = c(0.1, 0.3, 0.5),
+  group.by = "author_sub_cell_type",
+  seed.use = 690
+) {
+  
+  plots = list()
+  
+  for (nn in neighbors) {
+    for (md in min_dists) {
+      
+      # Creates names
+      reduction_name = paste0(
+        "UMAP_tcells_nn", nn,
+        "_md", sprintf("%.1f", md)
+      )
+      
+      object = RunUMAP(
+        object = object,
+        reduction = reduction,
+        dims = dims,
+        umap.method = "uwot",
+        n.neighbors = nn,
+        n.components = 2,
+        min.dist = md,
+        seed.use = seed.use,
+        reduction.name = reduction_name,
+        verbose = TRUE
+      )
+      
+    }
+  }
+  return(object)
+}
+```
+
+```{r}
+umap_results = run_umap_grid(
+  object = blood_subset_tcells_scaled,
+  reduction = "PCA_tcells",
+  dims = 1:15,
+  group.by = "author_sub_cell_type")
+
+```
+
+```{r}
+blood_subset_tcells_scaled = umap_results
+```
+
+```{r}
+# Show the nn5 comparison across different levels of minimum distance
+
+p1 = DimPlot(
+  blood_subset_tcells_scaled,
+  reduction = "UMAP_tcells_nn5_md0.1",
+  group.by = "author_sub_cell_type",
+  raster = TRUE) + theme(
+              plot.title = element_blank())
+
+p2 = DimPlot(
+  blood_subset_tcells_scaled,
+  reduction = "UMAP_tcells_nn5_md0.3",
+  group.by = "author_sub_cell_type",
+  raster = TRUE) + theme(
+              plot.title = element_blank())
+
+p3 = DimPlot(
+  blood_subset_tcells_scaled,
+  reduction = "UMAP_tcells_nn5_md0.5",
+  group.by = "author_sub_cell_type",
+  raster = TRUE) + theme(
+              plot.title = element_blank())
+
+(p1 + p2 + p3 + guide_area()) +
+  plot_layout(ncol = 2, guides = "collect") &
+  guides(color = guide_legend(ncol = 2, byrow = TRUE)) &
+  theme(
+    legend.text = element_text(size = 8),
+    legend.title = element_text(size = 4))
+```
+
+```{r}
+# Same thing for nn15
+
+p1 = DimPlot(
+  blood_subset_tcells_scaled,
+  reduction = "UMAP_tcells_nn15_md0.1",
+  group.by = "author_sub_cell_type",
+  raster = TRUE) + theme(
+              plot.title = element_blank())
+
+p2 = DimPlot(
+  blood_subset_tcells_scaled,
+  reduction = "UMAP_tcells_nn15_md0.3",
+  group.by = "author_sub_cell_type",
+  raster = TRUE) + theme(
+              plot.title = element_blank())
+
+p3 = DimPlot(
+  blood_subset_tcells_scaled,
+  reduction = "UMAP_tcells_nn15_md0.5",
+  group.by = "author_sub_cell_type",
+  raster = TRUE) + theme(
+              plot.title = element_blank())
+
+(p1 + p2 + p3 + guide_area()) +
+  plot_layout(ncol = 2, guides = "collect") &
+  guides(color = guide_legend(ncol = 2, byrow = TRUE)) &
+  theme(
+    legend.text = element_text(size = 8),
+    legend.title = element_text(size = 4))
+```
+
+```{r}
+#Which worked better? PCA vs TSNE vs UMAP
+
+pca_reduction  = "PCA_tcells"
+tsne_reduction = "TSNE_tcells"
+umap_reduction = "UMAP_tcells"
+
+set.seed(690)
+
+metadata_tcells = blood_subset_tcells_scaled[[]]
+
+# sum(is.na(metadata_tcells$author_sub_cell_type)) # No NAs but just in case
+# 
+# cells_with_label = rownames(metadata_tcells)[
+#   !is.na(metadata_tcells$author_sub_cell_type)]
+
+cells_with_label = rownames(metadata_tcells)
+
+cells_use = sample(
+  cells_with_label,
+  size = min(20000, length(cells_with_label))) # Change value here to see what is viable, larger is better
+
+X_ref = Embeddings(
+  blood_subset_tcells_scaled,
+  reduction = pca_reduction
+)[cells_use, 1:15, drop = FALSE] # Using 15 dimensions
+
+# Annotated T-cell subtype for each sampled cell
+cell_type = droplevels(factor(
+  FetchData(
+    blood_subset_tcells_scaled,
+    vars = "author_sub_cell_type",
+    cells = cells_use
+  )[, 1]
+))
+
+knn = function(M, k = 50) {
+  
+  # k + 1 because cell itself is its first nearest neighbor. 
+  neighbor_object = FindNeighbors(
+    object = M,
+    k.param = k + 1,
+    return.neighbor = TRUE,
+    nn.method = "rann",
+    nn.eps = 0,
+    verbose = FALSE
+  )
+  
+  neighbor_indices = Indices(neighbor_object)
+  
+  # Remove the cell itself
+  nn_without_self = t(vapply(
+    seq_len(nrow(neighbor_indices)),
+    function(i) {
+      head(
+        neighbor_indices[i, neighbor_indices[i, ] != i],
+        k
+      )
+    },
+    integer(k)
+  ))
+  
+  return(nn_without_self)
+}
+
+local_preservation = function(nn_ref, nn_emb, k) {
+  
+  mean(vapply(
+    seq_len(nrow(nn_ref)),
+    function(i) {
+      length(intersect(
+        nn_ref[i, 1:k],
+        nn_emb[i, 1:k]
+      )) / k
+    },
+    numeric(1)
+  ))
+}
+
+centroids = function(M, labels) {
+  
+  rows_by_type = split(
+    seq_len(nrow(M)),
+    labels
+  )
+  
+  do.call(
+    rbind,
+    lapply(rows_by_type, function(rows) {
+      colMeans(M[rows, , drop = FALSE])
+    })
+  )
+}
+
+global_preservation = function(Y, X_ref, labels) {
+  
+  cor(
+    as.numeric(dist(centroids(Y, labels))),
+    as.numeric(dist(centroids(X_ref, labels))),
+    method = "spearman"
+  )
+}
+
+embeddings = list(
+  
+  "PCA (first 2 PCs)" = X_ref[, 1:2, drop = FALSE],
+  
+  "t-SNE" = Embeddings(
+    blood_subset_tcells_scaled,
+    reduction = tsne_reduction
+  )[cells_use, 1:2, drop = FALSE],
+  
+  "UMAP" = Embeddings(
+    blood_subset_tcells_scaled,
+    reduction = umap_reduction
+  )[cells_use, 1:2, drop = FALSE]
+)
+
+# Calculate 50 nearest neighbors
+nn_ref = knn(X_ref, k = 50)
+
+comparison_results = t(sapply(embeddings, function(Y) {
+  
+  nn_emb = knn(Y, k = 50)
+  
+  c(
+    local_k5 = local_preservation(nn_ref, nn_emb, k = 5),
+    local_k15 = local_preservation(nn_ref, nn_emb, k = 15),
+    local_k50 = local_preservation(nn_ref, nn_emb, k = 50),
+    global_centroid = global_preservation(Y, X_ref, cell_type)
+  )
+}))
+
+round(comparison_results, 3)
+```
+
+### Heatmaps
+
+```{r}
+DimHeatmap(blood_subset_scaled,
+           reduction = "pca",
+           dims = 1:3,
+           nfeatures = 50, fast = F) &
+  theme(axis.text.y = element_text(size = 3), axis.text.x = element_text(size = 2))
+
+# LOOK AT GENE LOADINGS TO SEE BIOLOGY
+```
+
+```{r}
+pca_loadings = Loadings(
+  blood_subset_scaled,
+  reduction = "pca")
+
+# Genes associated with high versus low PC1
+# head(sort(pca_loadings[, 1], decreasing = TRUE), 5)
+# head(sort(pca_loadings[, 1], decreasing = FALSE), 5)
+
+# Genes associated with high versus low PC2
+head(sort(pca_loadings[, 2], decreasing = TRUE), 5)
+head(sort(pca_loadings[, 2], decreasing = FALSE), 5)
+```
+
+```{r}
+avg_expr = AverageExpression(
+  blood_subset_scaled,
+  assays = "originalexp",
+  features = VariableFeatures(blood_subset_scaled)[1:50],
+  group.by = "author_cell_type",
+  layer = "data")$originalexp
+
+# Scale by cell type
+avg_expr_scaled = t(scale(t(avg_expr)))
+
+pheatmap(
+  avg_expr_scaled,
+  cluster_rows = TRUE,
+  cluster_cols = TRUE,
+  fontsize_row = 4,
+  main = "Average Expression of Top Genes by Cell Type")
+```
+
+### PLS/PCR?
+
+```{r}
+# Predict Malignant/Benign 
+# Predict Cell Type
+
+t_cells_pca_scores = Embeddings(blood_subset_tcells_scaled,
+                                reduction = "PCA_tcells")
+
+tcell_meta = blood_subset_tcells_scaled[[]]
+```
+
+```{r}
+m1 = nnet::multinom(
+  droplevels(factor(tcell_meta$author_sub_cell_type)) ~ t_cells_pca_scores[, 1:3],
+  maxit = 200,
+  decay = 0.001,
+  trace = FALSE)
+```
+
+```{r}
+m1_summary = summary(m1)
+
+z_values = m1_summary$coefficients / m1_summary$standard.errors
+
+p_values = 2 * pnorm(-abs(z_values))
+
+p_values
+```
+
+```{r}
+significance_table = data.frame(
+  cell_type = rep(rownames(p_values), each = ncol(p_values)),
+  predictor = rep(colnames(p_values), times = nrow(p_values)),
+  estimate  = as.vector(t(m1_summary$coefficients)),
+  p_value   = as.vector(t(p_values)))
+
+significance_table$FDR = p.adjust(
+  significance_table$p_value,
+  method = "BH")
+
+significance_table %>% arrange(FDR)
+```
+
+```{r}
+# 5 fold cross validation
+# 80% training / 20% test evaluation:
+
+model_data = tcell_meta %>%
+  rownames_to_column(var = "cell_id") %>%
+  transmute(
+    cell_id = cell_id,
+    cell_type = factor(author_sub_cell_type)
+  ) %>% droplevels()
+
+set.seed(690)
+
+cv_folds = vfold_cv(
+  model_data,
+  v = 5,
+  strata = cell_type)
+
+expression_x = LayerData(
+  blood_subset_tcells_scaled,
+  assay = "originalexp",
+  layer = "data")
+
+cv_results = lapply(seq_len(nrow(cv_folds)), function(i) {
+  
+  message("Running fold ", i, " of ", nrow(cv_folds))
+  
+  set.seed(690 + i)
+  
+  # Training = 80%; testing = held-out 20%
+  train_data = analysis(cv_folds$splits[[i]])
+  test_data  = assessment(cv_folds$splits[[i]])
+  
+  train_cells = train_data$cell_id
+  test_cells  = test_data$cell_id
+  
+# Select top 3000 genes
+  
+  train_object = subset(
+    blood_subset_tcells_scaled,
+    cells = train_cells)
+  
+  DefaultAssay(train_object) = "originalexp"
+  
+  train_object = FindVariableFeatures(
+    train_object,
+    selection.method = "vst",
+    nfeatures = 3000)
+  
+  pca_features = VariableFeatures(train_object)
+  
+  train_expression = t(
+    expression_x[pca_features, train_cells, drop = FALSE])
+  
+  test_expression = t(
+    expression_x[pca_features, test_cells, drop = FALSE])
+  
+  rownames(train_expression) = train_cells
+  rownames(test_expression)  = test_cells
+  
+  # PCA of training data
+  
+  pca_train = prcomp_irlba(
+    train_expression,
+    n = 30,
+    center = TRUE,
+    scale. = TRUE) 
+  
+  train_pcs = pca_train$x
+  rownames(train_pcs) = train_cells
+  colnames(train_pcs) = paste0("PC", 1:30)
+  
+  # Apply training scaling and PCA rotation to test cells
+  projection_weights = sweep(
+    pca_train$rotation,
+    MARGIN = 1,
+    STATS = pca_train$scale,
+    FUN = "/")
+  
+  training_offset = drop(
+    (pca_train$center / pca_train$scale) %*%
+      pca_train$rotation)
+  
+  test_pcs = as.matrix(test_expression %*% projection_weights)
+  
+  test_pcs = sweep(
+    test_pcs,
+    MARGIN = 2,
+    STATS = training_offset,
+    FUN = "-")
+  
+  rownames(test_pcs) = test_cells
+  colnames(test_pcs) = paste0("PC", 1:30)
+  
+  # Fit multinomial model
+  
+  train_model_data = data.frame(
+    cell_type = train_data$cell_type[
+      match(rownames(train_pcs), train_data$cell_id)
+    ],
+    train_pcs
+  ) %>%
+    mutate(cell_type = droplevels(factor(cell_type)))
+  
+  test_model_data = data.frame(
+    cell_type = test_data$cell_type[
+      match(rownames(test_pcs), test_data$cell_id)
+    ],
+    test_pcs
+  ) %>%
+    mutate(
+      cell_type = factor(
+        cell_type,
+        levels = levels(train_model_data$cell_type)))
+  
+  model = multinom(
+    cell_type ~ .,
+    data = train_model_data,
+    maxit = 200,
+    decay = 0.001,
+    trace = FALSE)
+  
+  test_pred = predict(
+    model,
+    newdata = test_model_data)
+  
+  fold_confusion = table(
+    Observed = test_model_data$cell_type,
+    Predicted = test_pred)
+  
+  fold_recall = diag(
+    prop.table(fold_confusion, margin = 1))
+  
+  list(
+    metrics = data.frame(
+      Fold = i,
+      Accuracy = mean(test_pred == test_model_data$cell_type),
+      Balanced_Accuracy = mean(fold_recall, na.rm = TRUE)),
+    
+    predictions = data.frame(
+      Fold = i,
+      Cell_ID = rownames(test_pcs),
+      Observed = test_model_data$cell_type,
+      Predicted = test_pred))
+})
+
+# Summarize 5 fo;lds
+
+cv_metrics = bind_rows(lapply(cv_results, `[[`, "metrics"))
+
+cv_metrics
+
+cv_summary = cv_metrics %>%
+  summarize(
+    Mean_Accuracy = mean(Accuracy),
+    SD_Accuracy = sd(Accuracy),
+    Mean_Balanced_Accuracy = mean(Balanced_Accuracy),
+    SD_Balanced_Accuracy = sd(Balanced_Accuracy))
+
+cv_summary
+
+cv_predictions = bind_rows(lapply(cv_results, `[[`, "predictions"))
+
+cv_confusion_matrix = table(
+  Observed = cv_predictions$Observed,
+  Predicted = cv_predictions$Predicted)
+
+cv_confusion_matrix
+
+round(prop.table(cv_confusion_matrix, margin = 1), 3)
+
+cv_per_type_recall = data.frame(
+  Cell_Type = rownames(cv_confusion_matrix),
+  Total_Held_Out_Cells = rowSums(cv_confusion_matrix),
+  Correctly_Classified = diag(cv_confusion_matrix),
+  Recall = diag(prop.table(cv_confusion_matrix, margin = 1))
+) %>%
+  arrange(desc(Total_Held_Out_Cells))
+```
+
+```{r}
+recall_table_tcells = cv_per_type_recall %>% gt() %>%
+  fmt_number(
+    columns = Recall,
+    decimals = 2,
+    use_seps = F) %>%
+  cols_label(
+    Cell_Type = "Cell Type",
+    Total_Held_Out_Cells = "Total Modeled",
+    Correctly_Classified = "Number Correct")
+
+gtsave(recall_table_tcells, "recall_table_tcells.png")
+```
+
+```{r}
+cv_per_type_recall %>%
+  ggplot(aes(x = Recall, y = Total_Held_Out_Cells)) +
+  geom_point() +
+  geom_path(linewidth = 0.5) + theme_bw() + labs(x = "Recall Percentage", y = "Total Number of Cells Held Out")
+```
+
+```{r}
+# Folding for all blood cells
+
+model_data_blood = blood_subset_scaled[[]] %>%
+  rownames_to_column(var = "cell_id") %>%
+  transmute(
+    cell_id,
+    cell_type = factor(author_cell_type)
+  ) %>%
+  droplevels()
+
+set.seed(690)
+
+cv_folds_blood = vfold_cv(
+  model_data_blood,
+  v = 5,
+  strata = cell_type
+)
+
+expression_x_blood = LayerData(
+  blood_subset_scaled,
+  assay = "originalexp",
+  layer = "data"
+)
+
+cv_results_blood = lapply(seq_len(nrow(cv_folds_blood)), function(i_blood) {
+  
+  message("Running fold ", i_blood, " of ", nrow(cv_folds_blood))
+  
+  set.seed(690 + i_blood)
+  
+  # Training = 80%; testing = held-out 20%
+  train_data_blood = analysis(cv_folds_blood$splits[[i_blood]])
+  test_data_blood  = assessment(cv_folds_blood$splits[[i_blood]])
+  
+  train_cells_blood = train_data_blood$cell_id
+  test_cells_blood  = test_data_blood$cell_id
+  
+  # Select top 3000 genes
+  train_object_blood = subset(
+    blood_subset_scaled,
+    cells = train_cells_blood
+  )
+  
+  DefaultAssay(train_object_blood) = "originalexp"
+  
+  train_object_blood = FindVariableFeatures(
+    train_object_blood,
+    selection.method = "vst",
+    nfeatures = 3000
+  )
+  
+  pca_features_blood = VariableFeatures(train_object_blood)
+  
+  train_expression_blood = t(
+    expression_x_blood[
+      pca_features_blood,
+      train_cells_blood,
+      drop = FALSE
+    ]
+  )
+  
+  test_expression_blood = t(
+    expression_x_blood[
+      pca_features_blood,
+      test_cells_blood,
+      drop = FALSE
+    ]
+  )
+  
+  rownames(train_expression_blood) = train_cells_blood
+  rownames(test_expression_blood)  = test_cells_blood
+  
+  # PCA of training data
+  pca_train_blood = prcomp_irlba(
+    train_expression_blood,
+    n = 30,
+    center = TRUE,
+    scale. = TRUE
+  )
+  
+  train_pcs_blood = pca_train_blood$x
+  rownames(train_pcs_blood) = train_cells_blood
+  colnames(train_pcs_blood) = paste0("PC", 1:30)
+  
+  # Apply training scaling and PCA rotation to test cells
+  projection_weights_blood = sweep(
+    pca_train_blood$rotation,
+    MARGIN = 1,
+    STATS = pca_train_blood$scale,
+    FUN = "/"
+  )
+  
+  training_offset_blood = drop(
+    (pca_train_blood$center / pca_train_blood$scale) %*%
+      pca_train_blood$rotation
+  )
+  
+  test_pcs_blood = as.matrix(
+    test_expression_blood %*% projection_weights_blood
+  )
+  
+  test_pcs_blood = sweep(
+    test_pcs_blood,
+    MARGIN = 2,
+    STATS = training_offset_blood,
+    FUN = "-"
+  )
+  
+  rownames(test_pcs_blood) = test_cells_blood
+  colnames(test_pcs_blood) = paste0("PC", 1:30)
+  
+  # Fit multinomial model
+  train_model_data_blood = data.frame(
+    cell_type = train_data_blood$cell_type[
+      match(rownames(train_pcs_blood), train_data_blood$cell_id)
+    ],
+    train_pcs_blood
+  ) %>%
+    mutate(cell_type = droplevels(factor(cell_type)))
+  
+  test_model_data_blood = data.frame(
+    cell_type = test_data_blood$cell_type[
+      match(rownames(test_pcs_blood), test_data_blood$cell_id)
+    ],
+    test_pcs_blood
+  ) %>%
+    mutate(
+      cell_type = factor(
+        cell_type,
+        levels = levels(train_model_data_blood$cell_type)
+      )
+    )
+  
+  model_blood = multinom(
+    cell_type ~ .,
+    data = train_model_data_blood,
+    maxit = 200,
+    decay = 0.001,
+    trace = FALSE
+  )
+  
+  test_pred_blood = predict(
+    model_blood,
+    newdata = test_model_data_blood
+  )
+  
+  fold_confusion_blood = table(
+    Observed = test_model_data_blood$cell_type,
+    Predicted = test_pred_blood
+  )
+  
+  fold_recall_blood = diag(
+    prop.table(fold_confusion_blood, margin = 1)
+  )
+  
+  list(
+    metrics = data.frame(
+      Fold = i_blood,
+      Accuracy = mean(test_pred_blood == test_model_data_blood$cell_type),
+      Balanced_Accuracy = mean(fold_recall_blood, na.rm = TRUE)
+    ),
+    
+    predictions = data.frame(
+      Fold = i_blood,
+      Cell_ID = rownames(test_pcs_blood),
+      Observed = test_model_data_blood$cell_type,
+      Predicted = test_pred_blood
+    )
+  )
+})
+
+# Summarize 5 folds
+
+cv_metrics_blood = bind_rows(
+  lapply(cv_results_blood, `[[`, "metrics")
+)
+
+cv_metrics_blood
+
+cv_summary_blood = cv_metrics_blood %>%
+  summarize(
+    Mean_Accuracy = mean(Accuracy),
+    SD_Accuracy = sd(Accuracy),
+    Mean_Balanced_Accuracy = mean(Balanced_Accuracy),
+    SD_Balanced_Accuracy = sd(Balanced_Accuracy)
+  )
+
+cv_summary_blood
+
+cv_predictions_blood = bind_rows(
+  lapply(cv_results_blood, `[[`, "predictions")
+)
+
+cv_confusion_matrix_blood = table(
+  Observed = cv_predictions_blood$Observed,
+  Predicted = cv_predictions_blood$Predicted
+)
+
+cv_confusion_matrix_blood
+
+round(prop.table(cv_confusion_matrix_blood, margin = 1), 3)
+
+cv_per_type_recall_blood = data.frame(
+  Cell_Type = rownames(cv_confusion_matrix_blood),
+  Total_Held_Out_Cells = rowSums(cv_confusion_matrix_blood),
+  Correctly_Classified = diag(cv_confusion_matrix_blood),
+  Recall = diag(prop.table(cv_confusion_matrix_blood, margin = 1))
+) %>%
+  arrange(desc(Total_Held_Out_Cells))
+```
+
+```{r}
+recall_table_bloodcells = cv_per_type_recall_blood %>% gt() %>%
+  fmt_number(
+    columns = Recall,
+    decimals = 2,
+    use_seps = F) %>%
+  cols_label(
+    Cell_Type = "Cell Type",
+    Total_Held_Out_Cells = "Total Modeled",
+    Correctly_Classified = "Number Correct")
+
+gtsave(recall_table_bloodcells, "recall_table_bloodcells.png")
+```
+
+```{r}
+cv_per_type_recall_blood %>% mutate(proportion_modeled = Total_Held_Out_Cells/ sum(Total_Held_Out_Cells)) %>%
+  ggplot(aes(x = Recall, y = proportion_modeled)) +
+  geom_point() +
+  geom_path(linewidth = 0.5) + theme_bw() + labs(x = "Recall Percentage", y = "Proportion of Cells Held Out Between Groups")
+```
+
+# Office Hours Questions
+
+UMAP "P-hacking"
+
+## To Do Still
+
+Decide inclusion criteria
+
+```{r}
+cell_meta_blood %>% filter(author_cell_type == "T-cells")
+
+table(cell_meta_blood$author_cell_type, cell_meta_blood$author_sub_cell_type)
+```
+
+```{r}
+cell_meta_blood %>%
+  filter(author_cell_type == "T-cells" & author_sub_cell_type %in% Actual_Tcells) %>% filter(author_sub_cell_type == "malignant")
+```

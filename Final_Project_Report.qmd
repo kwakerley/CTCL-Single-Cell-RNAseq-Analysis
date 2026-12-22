@@ -1,0 +1,286 @@
+---
+title: "Analysis of Blood Cells in Non-Hodgkin Lymphoma Patients"
+author: Kyle Wakerley
+date: "2026-12-14"
+format:
+  pdf:
+    pdf-engine: xelatex
+    mainfont: "Times New Roman"
+editor: visual
+tbl-cap-location: bottom
+bibliography: references.bib
+csl: vancouver-superscript.csl
+---
+
+```{r set up, echo=FALSE, message=FALSE, warning=FALSE}
+#BiocManager::install("anndataR")
+#install.packages('Seurat')
+#BiocManager::install("rhdf5")
+library(anndataR)
+library(Seurat)
+library("rhdf5")
+library(dplyr)
+library(ggplot2)
+library(tidyr)
+library(tidyverse)
+library(knitr)
+library(patchwork)
+library(tidytext)
+library(forcats)
+library(Matrix)
+library(pheatmap)
+library(pls)
+library(gt)
+library(tibble)
+# install.packages("rsample")
+# install.packages("irlba")
+library(rsample)
+library(irlba)
+library(nnet)
+
+blood_subset = readRDS("[YOUR PATH]/Downloads/blood_subset_bysample_30.rds")
+cell_meta_blood = blood_subset[[]]
+```
+
+## Introduction
+
+Lymphoma is a cancer of the lymphatic system that begins in lymphocytes, a type of white blood cell. White blood cells, or leukocytes are immune cells that defend the body against infections and disease. White blood cells are categorized by both origin and purpose. For instance, T cells mature in the thymus and sometimes destroy cancerous and infectious cells while B cells mature in the bone marrow and produce antibodies to fight infection. Lymphoma can be categorized into two main groups: Hodgkin lymphoma, which typically arises in B cells, and the more common non-Hodgkin lymphoma (NHL) that can arise from B cells, T cells or natural killer (NK) cells.[@mayo2025] NHL is also one of the most common cancers, accounting for an estimated 3.8% of all new cancer cases and 3.2% of deaths in 2026, the 7th and 8th most of all cancers respectively.[@seercommon; @seernhl] NHL is an important subset of cancers that require constant research and development to improve outcomes in patients.
+
+This report focuses on cutaneous T-cell lymphoma (CTCL), a group of NHLs in which cancerous T cells primarily affect the skin. Most cases of CTCL fall into one of two subtypes. Mycosis Fungoides (MF) occurs when T-cells become cancerous and affect the skin. Sézary syndrome (SS) is when T-cells are more aggressive, targeting the skin as well as circulating in the blood.[@hristov2021]
+
+Survival for CTCL depends on the stage. Patients with early-stage MF often survive for decades while advanced-stage MF or SS patients have a median survival of approximately 1-5 years. The disease is often difficult to treat: chemotherapy used for other NHLs typically work poorly in CTCL, and responses are typically short-term.[@wang2026] Therefore, much recent research has focused on understanding malignant T cells and how they interact with surrounding cells, in hopes of finding new treatment targets.
+
+Single-cell RNA sequencing (sc-RNA-seq) has become a key tool for this area of research. Traditional sequencing measures average gene expression across a sample with millions of cells. On the other hand, sc-RNA-seq measures gene expression of each individual cell allowing for a better understanding of how expression varies across cell types. This makes it possible to distinguish between cell types and classify cells as healthy or malignant. As scRNA-seq has become more accessible in the past decade, studies have used it to map the unique expression of different cell types across disease stages. This, in theory, can be used to identify the expressional fingerprint of malignant cells.
+
+### My Questions
+
+In this report and throughout the process I’ve had one main goal in mind: To use data reduction techniques we learned in class to try and extract biological information from the data. From this I formed three main questions. First, Can we recover the author-designated cell type using these data reduction techniques? Can we recover information on disease or stage? Second, are these strategies more or less effective when subsetting to only T-cells? Third, how well can we model cell type in both the full and T-cell subset data? I’d also like to compare some of my plots (specifically the UMAP) to the author’s results to see how they compare and contrast.
+
+## Methods
+
+#### Dataset
+
+The data used in this report comes from Wang et al. (2026) through the University of Michigan’s Rogel Cancer Center. Wang et al. has compiled the largest CTCL scRNA-seq atlas available at this point by using public and in-house data to compile over 2 million skin and blood cells from 116 patients. They used this dataset to identify transcriptional programs in malignant T cells that can be targeted by existing drugs. These cells came from 83 skin samples, 42 peripheral blood samples, and 1 lymph node sample. All of these samples were collected in 2019 or after, confirmed by locating the raw count data on the Gene Expression Omnibus.[@geo] The downloadable data comes in two batches: the skin data, and the lymph node/blood data. The skin cell data is 1,533,956 cells by 15,675 genes and the blood data (excluding the lymph node data) is slightly smaller at 532,152 cells by 18,616 genes.
+
+The authors collected the CTCL data either by downloading the respective NCBI, EMBL-EBI, or NGDC sample, or collected through patient donated skin punch biopsies^5^. Cell Ranger version 8.0.1 was run on raw counts, author quality control (QC) excluded cells with mitochondrial gene expression over 20% and less than 200 genes expressed, and Scrublet (v0.2.3) removed potential cell doublets. Genes with expression in less than 3 cells were additionally excluded. More information on the author’s data processing steps can be found in the “Supplemental Methods, References, and Figures” file attached at the end of the paper.
+
+This single cell sequencing data represents the wide variety of cells including: T-cells, antigen-presenting cells (APCs), innate lymphoid cells (ILs), natural killer cells (NKs), B cells, hematopoietic stem and progenitor cells (HSPCs), and other smaller populations of cells. Importantly, the authors also provide the NHL disease type for each patient and sample.
+
+#### Starting EDA
+
+I downloaded the data using the the read_h5ad function through the anndataR package (v1.0.2).[@anndataR] Due to computational restrictions, I first restricted the data to 20% stratified (by sample) samples of all blood cells. A minimum of 100 cells per sample was put in place to keep sample subsets a reasonable size. Skin cells were not used in this analysis. After confirming the code ran, I upped the subset to 30%. The resulting dataset was 18,616 genes by 156,065 cells. The data consists of mostly T cells (79.8%), with very few plasma and platelet cells. Most patients had only one associated sample, however it is important to note that two donors have two named samples and subject A36 has three. We also explored issues with cells with abnormally high and low gene expression counts. We found 29 cells with raw gene counts over 30,000, and identified 5,564 cells (1.05%) with expression counts less than 500 and fewer than 300 genes expressed. Looking further, we found platelets, APCs, and plasma had the highest proportion of cells which fell into these categories (see Table 1 above). Based on a literature review, we found that these findings agreed with biology and decided not to remove any cells that fell under these thresholds, regardless of cell type.[@viggiani2026]
+
+::: {#tbl-low-quality}
+![](low_qual_table.png){width="50%" fig-align="center"}
+
+Low Quality Cell Exploration.
+:::
+
+Looking at the gene expression data, we found that the data appeared to be normalized but not centered or scaled (mean of 0.1147 and a standard deviation of 0.239). After scaling and centering, PCA, TSNE, and UMAP on both the T-cell subset and the whole data can be used to attack the goals laid out above.
+
+PCA will restrict genes to only the top 3000 most variable genes. Using a scree plot to look for the “elbow”, I used 10 components for further analysis (Supplementary Figure 1). These first 10 PC scores explain about 65% of the variation in gene expression. RunPCA through the Seurat package (v5.6.0) was used.[@seurat]
+
+TSNE was done using the RunTSNE function in the Seurat package using tsne.method = "Rtsne".[@seurat] Rtsne uses the Barnes–Hut approximation to improve computational efficiency. This is particularly useful in our case; standard TSNE would be cumbersome for our large single-cell dataset . Plots were colored by cell type, sub type, disease type, and sample. The same process was utilized for the T-cell subset.
+
+Uniform Manifold Approximation and Projection (UMAP) was executed to try to discover if any neighborhoods existed between cells. All UMAP plots were run using the RunUMAP function in the Seurat package using number of neighbors = 25, minimum distance = 0.3, and 10 PCs.[@seurat] The T-cell subset received similar treatment, except 15 PCs was more appropriate for their analysis (Supplementary Figure 2).
+
+5-fold cross validated multinomial logistic regression was selected because both outcomes of interest, blood cell type and T-cell subtype, are unordered categorical groups. An 80/20 training/test split was established and stratified by cell type to protect cells with low counts. For the training cells, we will: reduce to the 3000 “top” genes, center and scale, and take the first 30 PC scores. Modeling will be done using the multinom function in the nnet package (v7.3-20) in R.[@nnet] A small penalty similar to ridge regression will be implemented to account for potential overfitting. The model formulas for the two models are detailed below. We will then incorporate the testing subset we held out earlier, predicting cell type using the training PC scores we’ve generated and comparing them to the author-labeled cell type.
+
+**Model 1: Blood Cell Type Classification**
+
+$$
+\log\left(
+\frac{P(Y_i = k \mid \mathbf{x}_i)}
+{P(Y_i = \text{T cell} \mid \mathbf{x}_i)}
+\right)
+=
+\beta_{0k} + \sum_{j=1}^{30} \beta_{jk}\text{PC}_{ij}
+$$
+
+**Model 2: T-Cell Subtype Classification**
+
+$$
+\log\left(
+\frac{P(Z_i = k \mid \mathbf{x}_i)}
+{P(Z_i = \text{Malignant} \mid \mathbf{x}_i)}
+\right)
+=
+\gamma_{0k} + \sum_{j=1}^{30} \gamma_{jk}\text{PC}_{ij}
+$$
+
+Where $Y_i$ represents the blood cell type and $Z_i$ represents the T-cell subtype of cell $i$. For each model, $k$ represents a non-reference outcome category, and $\text{PC}_{ij}$ represents the score of cell $i$ on the $j$th principal component. The parameters $\beta_{0k}$ and $\gamma_{0k}$ represent category-specific intercepts, while $\beta_{jk}$ and $\gamma_{jk}$ represent the corresponding regression coefficients.
+
+## Results
+
+Figure 1 shows the first 2 PC scores for all blood cells colored by cell type, subtype, disease, and stage. Disease type and stage show very little separation. Cell type and subtype show moderate separation; APCs, B-cells, ILCs, and NKCs seem to occupy distinct spaces within this 2-D area. This is consistent with an analysis of genes with highest expressions in those areas. PCA of the T-cell subtype showed only sparing separation, mostly between cells defined as malignant and other cell subtypes (Supplementary Figure 3).
+
+```{r echo=FALSE, warning=FALSE, message=FALSE}
+
+# PCA of blood cells
+
+blood_subset_topn = FindVariableFeatures(blood_subset, assay = "originalexp", layer = "data", nfeatures = 3000)
+
+blood_subset_scaled = ScaleData(blood_subset_topn, assay = "originalexp", layer = "data", features = VariableFeatures(blood_subset_topn))
+
+blood_subset_scaled = RunPCA(blood_subset_scaled, assay = "originalexp", features = VariableFeatures(blood_subset_topn))
+
+```
+
+```{r pca plots, echo=FALSE, warning=FALSE, message=FALSE}
+PCA_blood_disease = PCAPlot(
+  blood_subset_scaled,
+  reduction = "pca",
+  group.by = "disease",
+  dims = c(1,2)) +
+  scale_color_manual(values = c("#3C5488", "#CC79A7", "#66C2A5")) +
+  labs(title = "First 2 PCs (Colored by Disease Type)") +
+  theme(
+    legend.position = c(0.7, 0.04),
+    legend.justification = c(1, 0))
+
+PCA_blood_cell_type = PCAPlot(blood_subset_scaled,
+        reduction = "pca",
+        group.by = "author_cell_type",
+        dims = c(1,2)) +
+  labs(title = "First 2 PCs (Colored by Cell Type)") + theme(
+    legend.position = c(0.9, 0.04),
+    legend.justification = c(1, 0))
+
+# Looking at PCA of sub cell type
+PCA_blood_cell_sub_type = PCAPlot(blood_subset_scaled,
+        reduction = "pca",
+        group.by = "author_sub_cell_type",
+        dims = c(1,2))  +
+  labs(title = "First 2 PCs (Colored by Sub Type)")
+
+PCA_blood_stage = PCAPlot(blood_subset_scaled,
+        reduction = "pca",
+        group.by = "stage2",
+        dims = c(1,2))  +
+  labs(title = "First 2 PCs (Colored by Stage)") + theme(
+    legend.position = c(0.65, 0.1),
+    legend.justification = c(1, 0))
+
+(PCA_blood_disease + PCA_blood_cell_type) /
+(PCA_blood_stage + PCA_blood_cell_sub_type) + plot_annotation(
+    caption = "Figure 1: PCA of Blood Cells",
+    theme = theme(
+      plot.caption = element_text(size = 6, hjust = 0.1))) &
+  theme(
+    plot.title = element_text(size = 7),
+    legend.text = element_text(size = 4),
+    legend.title = element_text(size = 7),
+    legend.key.size = unit(0.1, "cm"),
+    legend.spacing.y = unit(0.02, "cm"),
+    axis.title = element_text(size = 5),
+    axis.text = element_text(size = 7)
+  ) &
+  guides(color = guide_legend(override.aes = list(size = 1)))
+```
+
+TSNE of all blood cells separated b-cells, innate lymphoid cells, and natural killer cells, with T-cells occupying the middle of the space. Coloring by sample reveals clustering structure similar to sample_id (Figure 2). No noticeable separation occurred when considering the disease or stage. UMAP of the entire set found a moderate amount of separation based solely on sample, but cells mostly separated based on cell type. B-cells and APCs were particularly well split (Figure 3). Coloring by disease led to no significant results. UMAP of just the T-cells was extremely dominated by sample, with malignant cells tending to be on the periphery (Supplementary Figure 4).
+
+```{r  echo=FALSE, warning=FALSE, message=FALSE}
+# TSNE of blood cells
+
+blood_subset_scaled = RunTSNE(blood_subset_scaled,
+        reduction = "pca",
+        dims = 1:10,
+        seed.use = 690,
+        tsne.method = "Rtsne",
+        dim.embed = 2)
+
+```
+
+```{r echo=FALSE, warning=FALSE, message=FALSE}
+TSNE_sample = DimPlot(blood_subset_scaled, group.by = "sample_id", reduction = "tsne") + NoLegend() + labs(title = "TSNE (Colored by Sample)", y = NULL)
+
+TSNE_celltype = DimPlot(blood_subset_scaled, group.by = "author_cell_type", reduction = "tsne") + labs(title = "TSNE (Colored by Cell Type)") + theme(
+    legend.position = "inside",
+    legend.position.inside = c(0.99, 0.85),
+    legend.justification = c(1, 0))
+
+(TSNE_celltype + TSNE_sample) + plot_annotation(
+    caption = "Figure 2: TSNE of Blood Cells",
+    theme = theme(
+      plot.caption = element_text(size = 6, hjust = 0.1))) &
+  theme(
+    plot.title = element_text(size = 7),
+    legend.text = element_text(size = 4),
+    legend.title = element_text(size = 7),
+    legend.key.size = unit(0.1, "cm"),
+    legend.spacing.y = unit(0.02, "cm"),
+    axis.title = element_text(size = 5),
+    axis.text = element_text(size = 7)
+  ) &
+  guides(color = guide_legend(override.aes = list(size = 1)))
+```
+
+```{r  echo=FALSE, warning=FALSE, message=FALSE}
+# UMAP of blood cells
+
+blood_subset_scaled = RunUMAP(object = blood_subset_scaled,
+                              reduction = "pca",
+                              dims = 1:10,
+                              umap.method = "uwot",
+                              n.neighbors = 25,
+                              n.components = 2,
+                              min.dist = 0.3,
+                              seed.use = 690)
+```
+
+```{r  echo=FALSE, warning=FALSE, message=FALSE}
+UMAP_sample = DimPlot(blood_subset_scaled, group.by = "sample_id", reduction = "umap") + NoLegend() + labs(title = "UMAP (Colored by Sample)", y = NULL)
+
+UMAP_celltype = DimPlot(blood_subset_scaled, group.by = "author_cell_type", reduction = "umap") + labs(title = "UMAP (Colored by Cell Type)") + theme(
+    legend.position = "inside",
+    legend.position.inside = c(0.98, 0.7),
+    legend.justification = c(1, 0.5)
+  )
+
+(UMAP_celltype + UMAP_sample) + plot_annotation(
+    caption = "Figure 3: UMAP of Blood Cells",
+    theme = theme(
+      plot.caption = element_text(size = 6, hjust = 0.1))) &
+  theme(
+    plot.title = element_text(size = 7),
+    legend.text = element_text(size = 4),
+    legend.title = element_text(size = 7),
+    legend.key.size = unit(0.1, "cm"),
+    legend.spacing.y = unit(0.02, "cm"),
+    axis.title = element_text(size = 5),
+    axis.text = element_text(size = 7)
+  ) &
+  guides(color = guide_legend(override.aes = list(size = 1)))
+```
+
+Looking at only T cells, the multinomial model achieved a mean accuracy of 85.2% across the five folds. As shown in Table 2, the model performed particularly well in identifying malignant and naive T cells, with classification accuracies of 99% and 89%, respectively. Exhausted T cells and follicular helper T cells were never correctly classified. The multinomial model outperformed the baseline model, which predicted the most common cell type (malignant) for all observations, by 23.2 percentage points (85.2% vs. 62.0%).
+
+Expanding back out to all blood cells, our model beat out the baseline model by 16.2 percentage points (96% vs 79.8%). Table 2 summarizes the model’s classification performance across blood cell types. T cells, antigen-presenting cells, and B cells exhibited the highest recall rates (99.99%, 99.3%, and 95%, respectively), while plasma cells and HSPCs exhibited the lowest.
+
+::: {#tbl-recall layout-ncol="2" tbl-cap-location="bottom"}
+![](recall_table_tcells.png){width="95%"}
+
+![](recall_table_bloodcells.png){width="95%"}
+
+Recall by T-cell Subtype (Left) and Blood Cell Type (Right)
+:::
+
+## Discussion/Conclusion
+
+My analysis was shaped around determining if there was an inherent uncoverable structure in cell type, disease type, or sample using single cell gene expression data. I found that the first 2 PC scores separate blood cell type quite well, and T-cell subtype poorly. TSNE and UMAP show separation in both cases, but sample effects mask the true separation cells have. All forms of data reduction found it very difficult to separate disease type and stage, although UMAP showed the most promise at separating NHL patients with Sézary syndrome. The multinomial model did reasonably well for both the full blood panel and after only subsetting to T-cells. Both models did better than baseline, indicating that information in the PC scores can help predict cell subtype. In both models, cells with low counts had low recall percentages.
+
+The project had a few main limitations. I was only able to utilize 30% of the entire dataset due to computational restrictions of my computer. Even though I stratified by sample, this 30% subset may not be completely representative of the initial sample I was trying to emulate. Using a high performance computing cluster (HPC) such as Great Lakes or Armis2 in the future would allow for a complete analysis using the authors exact data. I also understand that scree plots are not a great way to choose the number of components. Even though most methods are ad-hoc and there is no general “best way” to define the number of components, with unlimited time I’d like to spend more time examining if the number of components I chose was really appropriate.
+
+We also treated author-defined cell type as a fact, as we did not recreate the raw counts and CellTypist workflow the authors documented in their supplementary document. As a proof of concept and to verify the authors validity, it would be good practice to rerun the authors initial data process to confirm that we receive the same total number of cells, genes, and designated cell type. As briefly discussed, I made the decision to keep the authors quality control metrics, and not remove any cells with massive or tiny gene counts. This decision made it possible to follow the author’s workflow as closely as possible, but later research could potentially implement a variable quality control metric depending on the defined cell type.
+
+There were a few methods that I did not have time to use, but think could be valuable for further analyses. Sparse PCA could help improve PC loading interpretability since it would likely result in far less genes being classified as important. All packages I looked at for Sparse PCA required matrix form, and with over 10 billion cell values I determined that I did not have the technology available to me to convert my Seurat object to a matrix of that size. Using an HPC might be able to accomplish this. Using a scVI autoencoder to exactly mimic the authors’ plots may help learn cell type and subtype better than a traditional UMAP. My UMAP workflow did account for batch related differences better than TNSE, but scVI is better able to separate batch effects from other more important biological differences. Specifically, it would allow similar cells from different samples to be compared in the same space. Doing scVI, I’d be more confident that we’d be able to recreate the authors’ graphs more closely.
+
+Regardless of the results, I still learned a lot through this experience. I was able to apply what I learned in class onto a real-world dataset, which I found incredibly valuable. Multivariate analysis a very important skill which I hope to hold onto as I start the beginning of my professional career.
+
+{{< pagebreak >}}
+
+## References {.unnumbered}
+
+::: {#refs}
+:::
